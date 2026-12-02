@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Letterfall — Catch Letters, Chain Words</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: #2b4a6b;
+    font-family: Arial, Helvetica, sans-serif;
+  }
+  body {
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    padding: 12px;
+  }
+  #game {
+    width: min(960px, 96vw);
+    height: auto;
+    aspect-ratio: 960 / 600;
+    border-radius: 14px;
+    box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+    background: #aee3ff;
+    cursor: pointer;
+  }
+  .foot {
+    color: #cfe3f5;
+    font-size: 13px;
+    text-align: center;
+    line-height: 1.5;
+    max-width: 960px;
+  }
+  .foot b { color: #ffffff; }
+</style>
+</head>
+<body>
+<canvas id="game" width="960" height="600"></canvas>
+<p class="foot">
+  <b>LETTERFALL</b> — letters rain down, you build words, and chains multiply your score.
+  Click tiles or type letters, Enter to submit, Backspace to undo, Esc to clear, 🔊 button to mute.
+</p>
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>

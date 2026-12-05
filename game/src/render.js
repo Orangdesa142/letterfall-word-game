@@ -1,7 +1,6 @@
 // Letterfall — everything the player sees, drawn on one canvas.
-// One job: paint the current screen (sky, board, tiles, HUD, tray, panels)
-// from the state. It never changes state and never reads input; the button
-// rectangles it draws are exported so input.js can hit-test the same spots.
+// One job: turn the state into pixels. It never simulates, never reads
+// input, never decides a score; it only paints what the state already says.
 
 import {
   CANVAS_W, CANVAS_H, COLS, ROWS, TILE, TILE_GAP, BOARD_X, BOARD_Y,
@@ -12,517 +11,657 @@ import {
 import { trayWord, settledCount } from './state.js';
 import { rowTopY } from './sim.js';
 
-// ---- shared button rectangles (drawn here, hit-tested in input.js) ----
-export function muteButtonRect() { return { x: CANVAS_W - 116, y: 12, w: 96, h: 40 }; }
-export function startButtonRect() { return { x: CANVAS_W / 2 - 130, y: 470, w: 260, h: 64 }; }
-export function againButtonRect() { return { x: CANVAS_W / 2 - 130, y: 478, w: 260, h: 60 }; }
-export function submitButtonRect() { return { x: 480, y: TRAY_Y, w: 150, h: TRAY_H }; }
-export function clearButtonRect() { return { x: 644, y: TRAY_Y, w: 110, h: TRAY_H }; }
+export { ROUND_SECONDS };
+
+// ------------------------------------------------------------------ buttons
+
+export function muteButtonRect() { return { x: 844, y: 12, w: 96, h: 40 }; }
+export function startButtonRect() { return { x: 350, y: 470, w: 260, h: 64 }; }
+export function againButtonRect() { return { x: 350, y: 478, w: 260, h: 60 }; }
+export function submitButtonRect() { return { x: 480, y: 478, w: 150, h: 64 }; }
+export function clearButtonRect() { return { x: 644, y: 478, w: 110, h: 64 }; }
 
 export function pointInRect(x, y, r) {
-  return x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
+  return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
 }
 
-// Which settled tile sits under a canvas point (for mouse clicks)?
-export function tileAtPoint(state, x, y) {
-  for (let c = 0; c < COLS; c++) {
-    const tx = BOARD_X + c * (TILE + TILE_GAP);
-    if (x < tx || x > tx + TILE) continue;
-    for (const tile of state.columns[c]) {
-      if (tile.falling) continue;
-      const ty = rowTopY(tile.row);
-      if (y >= ty && y <= ty + TILE) return tile;
-    }
-  }
-  return null;
-}
+// ------------------------------------------------------------------ helpers
 
-// ---- small drawing helpers ----
-function roundRect(ctx, x, y, w, h, r) {
+// A path for a rectangle with rounded corners, ready for fill or stroke.
+function roundedPath(ctx, x, y, w, h, r) {
+  const rad = Math.min(r, w / 2, h / 2);
   ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
+  ctx.moveTo(x + rad, y);
+  ctx.lineTo(x + w - rad, y);
+  ctx.arcTo(x + w, y, x + w, y + rad, rad);
+  ctx.lineTo(x + w, y + h - rad);
+  ctx.arcTo(x + w, y + h, x + w - rad, y + h, rad);
+  ctx.lineTo(x + rad, y + h);
+  ctx.arcTo(x, y + h, x, y + h - rad, rad);
+  ctx.lineTo(x, y + rad);
+  ctx.arcTo(x, y, x + rad, y, rad);
   ctx.closePath();
 }
 
-function shade(hex, f) {
+// Darken a #rrggbb colour by multiplying each channel by `factor`.
+function shade(hex, factor) {
   const n = parseInt(hex.slice(1), 16);
-  const r = Math.min(255, Math.max(0, Math.round(((n >> 16) & 255) * f)));
-  const g = Math.min(255, Math.max(0, Math.round(((n >> 8) & 255) * f)));
-  const b = Math.min(255, Math.max(0, Math.round((n & 255) * f)));
+  const r = Math.max(0, Math.min(255, Math.round(((n >> 16) & 255) * factor)));
+  const g = Math.max(0, Math.min(255, Math.round(((n >> 8) & 255) * factor)));
+  const b = Math.max(0, Math.min(255, Math.round((n & 255) * factor)));
   return `rgb(${r},${g},${b})`;
 }
 
-function drawCloud(ctx, x, y, s) {
-  ctx.fillStyle = 'rgba(255,255,255,0.92)';
+// One puffy cloud: three overlapping white ellipses.
+function paintCloud(ctx, cx, cy, s, alpha) {
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = '#ffffff';
   ctx.beginPath();
-  ctx.ellipse(x, y, 52 * s, 20 * s, 0, 0, Math.PI * 2);
-  ctx.ellipse(x - 30 * s, y + 6 * s, 30 * s, 14 * s, 0, 0, Math.PI * 2);
-  ctx.ellipse(x + 32 * s, y + 6 * s, 32 * s, 15 * s, 0, 0, Math.PI * 2);
+  ctx.ellipse(cx, cy, 34 * s, 16 * s, 0, 0, Math.PI * 2);
+  ctx.ellipse(cx - 24 * s, cy + 5 * s, 22 * s, 12 * s, 0, 0, Math.PI * 2);
+  ctx.ellipse(cx + 26 * s, cy + 5 * s, 24 * s, 13 * s, 0, 0, Math.PI * 2);
   ctx.fill();
+  ctx.restore();
 }
 
-// Generated sky artwork (local file, no network): painted when loaded, with
-// the gradient below as the fallback while it loads.
-const bgImage = new Image();
-let bgReady = false;
-bgImage.onload = () => { bgReady = true; };
-bgImage.src = 'assets/bg.jpg';
+// Wrap `text` into lines that fit `maxWidth` at the current font.
+function wrapLines(ctx, text, maxWidth) {
+  const words = text.split(' ');
+  const lines = [];
+  let line = '';
+  for (const word of words) {
+    const trial = line === '' ? word : `${line} ${word}`;
+    if (ctx.measureText(trial).width <= maxWidth || line === '') {
+      line = trial;
+    } else {
+      lines.push(line);
+      line = word;
+    }
+  }
+  if (line !== '') lines.push(line);
+  return lines;
+}
 
-function drawSky(ctx, state) {
-  if (bgReady) {
-    ctx.drawImage(bgImage, 0, 0, CANVAS_W, CANVAS_H);
+function mmss(seconds) {
+  const s = Math.max(0, Math.ceil(seconds));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+// ------------------------------------------------------------------ backdrop
+
+let backdrop = null;
+let backdropReady = false;
+
+function loadBackdrop() {
+  if (backdrop !== null) return;
+  backdrop = new Image();
+  backdrop.onload = () => { backdropReady = true; };
+  backdrop.src = 'assets/bg.jpg';
+}
+
+// The sky: the photo when it has loaded, otherwise a painted fallback.
+function paintSky(state, ctx) {
+  loadBackdrop();
+  if (backdropReady) {
+    ctx.drawImage(backdrop, 0, 0, CANVAS_W, CANVAS_H);
   } else {
-    const g = ctx.createLinearGradient(0, 0, 0, CANVAS_H);
-    g.addColorStop(0, '#7ec8f7');
-    g.addColorStop(0.55, '#aee3ff');
-    g.addColorStop(1, '#fff3c4');
-    ctx.fillStyle = g;
+    const sky = ctx.createLinearGradient(0, 0, 0, CANVAS_H);
+    sky.addColorStop(0, '#aee3ff');
+    sky.addColorStop(0.6, '#d8f1ff');
+    sky.addColorStop(1, '#fff3c4');
+    ctx.fillStyle = sky;
     ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
-    // Sun, top right (only in the fallback: the photo has its own sun).
-    ctx.fillStyle = '#ffd93b';
+    // A warm sun in the top-right corner.
+    ctx.fillStyle = '#ffd94d';
     ctx.beginPath();
-    ctx.arc(872, 66, 34, 0, Math.PI * 2);
+    ctx.arc(892, 62, 34, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = 'rgba(255,217,59,0.55)';
-    ctx.lineWidth = 6;
+    ctx.fillStyle = 'rgba(255,217,77,0.35)';
     ctx.beginPath();
-    ctx.arc(872, 66, 46, 0, Math.PI * 2);
-    ctx.stroke();
-    // Rolling green hills along the very bottom.
-    ctx.fillStyle = '#8ed081';
+    ctx.arc(892, 62, 48, 0, Math.PI * 2);
+    ctx.fill();
+    // Rolling green hills along the bottom.
+    ctx.fillStyle = '#7ec850';
     ctx.beginPath();
-    ctx.moveTo(0, 592);
-    ctx.quadraticCurveTo(240, 556, 480, 588);
-    ctx.quadraticCurveTo(720, 560, 960, 590);
+    ctx.moveTo(0, 560);
+    ctx.quadraticCurveTo(240, 500, 480, 556);
+    ctx.quadraticCurveTo(720, 600, 960, 540);
     ctx.lineTo(960, 600);
     ctx.lineTo(0, 600);
     ctx.closePath();
     ctx.fill();
   }
-  for (const c of state.clouds) drawCloud(ctx, c.x, c.y, c.s);
+  for (const cloud of state.clouds) {
+    paintCloud(ctx, cloud.x, cloud.y, cloud.s, 0.85);
+  }
 }
 
-// ---- tiles ----
-function drawTile(ctx, tile, x, y, lift) {
-  const yy = y - (lift ? 7 : 0);
-  const base = tile.gold ? GOLD_TILE : (TILE_COLORS[tile.letter] || '#90caf9');
-  ctx.fillStyle = shade(base, 0.72);
-  roundRect(ctx, x + 2, yy + 4, TILE, TILE, 12);
+// ------------------------------------------------------------------ HUD
+
+function paintHud(state, ctx) {
+  roundedPath(ctx, 12, 8, 936, 58, 14);
+  ctx.fillStyle = 'rgba(255,255,255,0.88)';
   ctx.fill();
-  ctx.fillStyle = base;
-  roundRect(ctx, x, yy, TILE, TILE, 12);
-  ctx.fill();
-  ctx.lineWidth = tile.picked ? 4 : 2;
-  ctx.strokeStyle = tile.picked ? '#ffffff' : 'rgba(0,0,0,0.18)';
-  roundRect(ctx, x + 1, yy + 1, TILE - 2, TILE - 2, 11);
-  ctx.stroke();
-  if (tile.gold) {
-    ctx.fillStyle = GOLD_EDGE;
-    ctx.font = 'bold 13px Arial, sans-serif';
-    ctx.textAlign = 'left';
-    ctx.fillText('×2', x + 6, yy + 17);
+  ctx.textBaseline = 'alphabetic';
+
+  // Score, far left.
+  ctx.fillStyle = '#5a6b7a';
+  ctx.font = 'bold 11px Arial, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText('SCORE', 28, 30);
+  ctx.fillStyle = '#1f2d3d';
+  ctx.font = 'bold 30px Arial, sans-serif';
+  ctx.fillText(String(state.score), 28, 56);
+
+  // Clock.
+  ctx.fillStyle = '#5a6b7a';
+  ctx.font = 'bold 11px Arial, sans-serif';
+  ctx.fillText('TIME', 218, 30);
+  ctx.fillStyle = state.timeLeft <= 10 ? '#d32f2f' : '#1f2d3d';
+  ctx.font = 'bold 30px Arial, sans-serif';
+  ctx.fillText(mmss(state.timeLeft), 218, 56);
+
+  // Chain multiplier.
+  ctx.fillStyle = '#5a6b7a';
+  ctx.font = 'bold 11px Arial, sans-serif';
+  ctx.fillText('CHAIN', 348, 30);
+  ctx.fillStyle = state.combo > 0 ? '#ef6c00' : '#9aa7b3';
+  ctx.font = 'bold 30px Arial, sans-serif';
+  ctx.fillText(state.combo > 0 ? `x${state.combo + 1}` : '—', 348, 56);
+
+  // Strikes: three dots, filled red for each strike taken.
+  ctx.fillStyle = '#5a6b7a';
+  ctx.font = 'bold 11px Arial, sans-serif';
+  ctx.fillText('STRIKES', 478, 30);
+  for (let i = 0; i < MAX_STRIKES; i++) {
+    const cx = 500 + i * 30;
+    ctx.beginPath();
+    ctx.arc(cx, 46, 9, 0, Math.PI * 2);
+    if (i < state.strikes) {
+      ctx.fillStyle = '#d32f2f';
+      ctx.fill();
+    } else {
+      ctx.fillStyle = '#ffffff';
+      ctx.fill();
+      ctx.strokeStyle = '#b0bec5';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
   }
-  ctx.fillStyle = tile.gold ? '#5a3d00' : '#20303f';
+
+  // Sound toggle, top right.
+  const m = muteButtonRect();
+  roundedPath(ctx, m.x, m.y, m.w, m.h, 10);
+  ctx.fillStyle = '#ffffff';
+  ctx.fill();
+  ctx.strokeStyle = '#90a4ae';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  ctx.fillStyle = '#37474f';
+  ctx.font = 'bold 13px Arial, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(state.muted ? '♪ MUTED' : '♪ SOUND', m.x + m.w / 2, m.y + 26);
+  ctx.textAlign = 'left';
+}
+
+// ------------------------------------------------------------------ board
+
+function columnX(c) {
+  return BOARD_X + c * (TILE + TILE_GAP);
+}
+
+function paintTile(ctx, tile, x, y) {
+  const face = tile.gold ? GOLD_TILE : (TILE_COLORS[tile.letter] || '#cfd8dc');
+  // A slightly offset darker copy reads as a drop shadow.
+  roundedPath(ctx, x + 2, y + 3, TILE, TILE, 10);
+  ctx.fillStyle = shade(face, 0.72);
+  ctx.fill();
+  roundedPath(ctx, x, y, TILE, TILE, 10);
+  ctx.fillStyle = face;
+  ctx.fill();
+  if (tile.gold) {
+    ctx.strokeStyle = GOLD_EDGE;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
+  if (tile.picked) {
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+  }
+  // The letter, centred.
+  ctx.fillStyle = tile.gold ? '#6d4c00' : '#1f2d3d';
   ctx.font = 'bold 32px Arial, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText(tile.letter, x + TILE / 2, yy + TILE / 2 + 2);
-  ctx.fillStyle = 'rgba(32,48,63,0.75)';
-  ctx.font = 'bold 12px Arial, sans-serif';
+  ctx.fillText(tile.letter, x + TILE / 2, y + TILE / 2 + 1);
+  // Gold tiles pay double: say so on the face.
+  if (tile.gold) {
+    ctx.fillStyle = '#6d4c00';
+    ctx.font = 'bold 11px Arial, sans-serif';
+    ctx.fillText('×2', x + TILE / 2, y + 13);
+  }
+  // Scrabble value in the bottom-right corner.
+  ctx.fillStyle = 'rgba(31,45,61,0.75)';
+  ctx.font = 'bold 11px Arial, sans-serif';
   ctx.textAlign = 'right';
-  ctx.fillText(String(LETTER_VALUES[tile.letter] || 1), x + TILE - 6, yy + TILE - 8);
-  ctx.textBaseline = 'alphabetic';
+  ctx.fillText(String(LETTER_VALUES[tile.letter] || 1), x + TILE - 6, y + TILE - 7);
   ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
 }
 
-function drawBoard(ctx, state) {
-  const shake = state.now < state.shakeUntil ? Math.sin(state.now * 55) * 5 : 0;
+function paintBoard(state, ctx) {
+  // The whole board jolts sideways for a moment after a wrong word.
+  let jolt = 0;
+  if (state.now < state.shakeUntil) {
+    jolt = Math.sin(state.now * 40) * 5;
+  }
   ctx.save();
-  ctx.translate(shake, 0);
-  // Board panel.
-  ctx.fillStyle = 'rgba(255,255,255,0.55)';
-  roundRect(ctx, BOARD_X - 12, BOARD_Y - 26, BOARD_W + 24, BOARD_H + 40, 16);
+  ctx.translate(jolt, 0);
+
+  roundedPath(ctx, 16, 58, 466, 392, 14);
+  ctx.fillStyle = 'rgba(255,255,255,0.82)';
   ctx.fill();
-  // Danger line: fill a column up to here and the round ends.
-  ctx.strokeStyle = '#e53935';
-  ctx.lineWidth = 3;
-  ctx.setLineDash([10, 7]);
+
+  // Column guides: faint vertical strips the tiles fall through.
+  ctx.fillStyle = 'rgba(255,255,255,0.55)';
+  for (let c = 0; c < COLS; c++) {
+    ctx.fillRect(columnX(c), BOARD_Y, TILE, BOARD_H);
+  }
+
+  // The red dashed danger line near the top of the board.
+  ctx.strokeStyle = '#d32f2f';
+  ctx.lineWidth = 2;
+  ctx.setLineDash([8, 6]);
   ctx.beginPath();
-  ctx.moveTo(BOARD_X - 8, DANGER_Y);
-  ctx.lineTo(BOARD_X + BOARD_W + 8, DANGER_Y);
+  ctx.moveTo(BOARD_X, DANGER_Y);
+  ctx.lineTo(BOARD_X + BOARD_W, DANGER_Y);
   ctx.stroke();
   ctx.setLineDash([]);
-  ctx.fillStyle = '#e53935';
-  ctx.font = 'bold 12px Arial, sans-serif';
-  ctx.fillText('⚠ DANGER LINE', BOARD_X + BOARD_W - 108, DANGER_Y - 6);
-  // Column guides.
-  ctx.fillStyle = 'rgba(255,255,255,0.35)';
+  ctx.fillStyle = '#d32f2f';
+  ctx.font = 'bold 11px Arial, sans-serif';
+  ctx.textAlign = 'right';
+  ctx.fillText('⚠ DANGER', BOARD_X + BOARD_W, DANGER_Y - 5);
+  ctx.textAlign = 'left';
+
+  // Tiles, column by column.
   for (let c = 0; c < COLS; c++) {
-    roundRect(ctx, BOARD_X + c * (TILE + TILE_GAP), BOARD_Y, TILE, BOARD_H, 10);
-    ctx.fill();
-  }
-  // Tiles, bottom-up per column (index 0 sits on the floor).
-  for (let c = 0; c < COLS; c++) {
-    const tx = BOARD_X + c * (TILE + TILE_GAP);
     for (const tile of state.columns[c]) {
-      drawTile(ctx, tile, tx, rowTopY(tile.row), tile.picked);
+      const lift = tile.picked ? 7 : 0;
+      paintTile(ctx, tile, columnX(c), rowTopY(tile.row) - lift);
     }
   }
   ctx.restore();
-  // Particles burst above the board.
+
+  // Particles burst above the board, fading as their life runs out.
   for (const p of state.particles) {
-    ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
+    const alpha = Math.max(0, Math.min(1, p.life / (p.maxLife || 1)));
+    ctx.save();
+    ctx.globalAlpha = alpha;
     ctx.fillStyle = p.color;
-    ctx.fillRect(p.x - 4, p.y - 4, 8, 8);
+    ctx.fillRect(p.x - 3, p.y - 3, 6, 6);
+    ctx.restore();
   }
-  ctx.globalAlpha = 1;
 }
 
-// ---- HUD, tray, side panel ----
-function drawHud(ctx, state) {
-  ctx.fillStyle = 'rgba(255,255,255,0.75)';
-  roundRect(ctx, 12, 8, CANVAS_W - 24, 58, 14);
-  ctx.fill();
-  ctx.fillStyle = '#20303f';
-  ctx.textAlign = 'left';
-  ctx.font = 'bold 13px Arial, sans-serif';
-  ctx.fillText('SCORE', 28, 26);
-  ctx.font = 'bold 30px Arial, sans-serif';
-  ctx.fillText(String(state.score), 28, 54);
-  const mins = Math.floor(state.timeLeft / 60);
-  const secs = Math.floor(state.timeLeft % 60);
-  const timeText = `${mins}:${String(secs).padStart(2, '0')}`;
-  ctx.fillStyle = state.timeLeft <= 10 ? '#e53935' : '#20303f';
-  ctx.font = 'bold 13px Arial, sans-serif';
-  ctx.fillText('TIME', 218, 26);
-  ctx.font = 'bold 30px Arial, sans-serif';
-  ctx.fillText(timeText, 218, 54);
-  ctx.fillStyle = '#20303f';
-  ctx.font = 'bold 13px Arial, sans-serif';
-  ctx.fillText('CHAIN', 348, 26);
-  ctx.font = 'bold 30px Arial, sans-serif';
-  ctx.fillStyle = state.combo > 0 ? '#e65100' : '#20303f';
-  ctx.fillText(state.combo > 0 ? `x${state.combo + 1}` : '—', 348, 54);
-  // Strikes: three dots that fill red.
-  ctx.fillStyle = '#20303f';
-  ctx.font = 'bold 13px Arial, sans-serif';
-  ctx.fillText('STRIKES', 478, 26);
-  for (let i = 0; i < MAX_STRIKES; i++) {
-    ctx.beginPath();
-    ctx.arc(492 + i * 30, 44, 10, 0, Math.PI * 2);
-    ctx.fillStyle = i < state.strikes ? '#e53935' : '#ffffff';
-    ctx.fill();
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = '#e53935';
-    ctx.stroke();
-  }
-  // Mute button.
-  const m = muteButtonRect();
-  ctx.fillStyle = '#ffffff';
-  roundRect(ctx, m.x, m.y, m.w, m.h, 10);
-  ctx.fill();
-  ctx.lineWidth = 2;
-  ctx.strokeStyle = '#7ec8f7';
-  roundRect(ctx, m.x, m.y, m.w, m.h, 10);
-  ctx.stroke();
-  ctx.fillStyle = '#20303f';
-  ctx.font = 'bold 15px Arial, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText(state.muted ? '🔇 MUTED' : '🔊 SOUND', m.x + m.w / 2, m.y + 26);
-  ctx.textAlign = 'left';
-}
+// ------------------------------------------------------------------ side panel
 
-function drawTray(ctx, state) {
-  ctx.fillStyle = 'rgba(255,255,255,0.75)';
-  roundRect(ctx, 16, TRAY_Y - 8, 452, TRAY_H + 16, 14);
+function paintSidePanel(state, ctx) {
+  roundedPath(ctx, PANEL_X, 58, PANEL_W, 392, 14);
+  ctx.fillStyle = 'rgba(255,255,255,0.88)';
   ctx.fill();
-  ctx.fillStyle = '#20303f';
-  ctx.font = 'bold 12px Arial, sans-serif';
-  ctx.fillText('WORD TRAY — click tiles or type letters', 28, TRAY_Y + 8);
-  const word = trayWord(state);
-  for (let i = 0; i < 8; i++) {
-    const x = 28 + i * 52;
-    const y = TRAY_Y + 16;
-    ctx.fillStyle = i < word.length ? '#ffe082' : 'rgba(255,255,255,0.8)';
-    roundRect(ctx, x, y, 44, 44, 9);
-    ctx.fill();
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = i < word.length ? '#e65100' : 'rgba(0,0,0,0.15)';
-    roundRect(ctx, x, y, 44, 44, 9);
-    ctx.stroke();
-    if (i < word.length) {
-      ctx.fillStyle = '#20303f';
-      ctx.font = 'bold 26px Arial, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText(word[i], x + 22, y + 31);
-      ctx.textAlign = 'left';
-    }
-  }
-  const s = submitButtonRect();
-  ctx.fillStyle = word.length >= 3 ? '#43a047' : '#9e9e9e';
-  roundRect(ctx, s.x, s.y, s.w, s.h, 12);
-  ctx.fill();
-  ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 22px Arial, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText('SUBMIT ⏎', s.x + s.w / 2, s.y + 40);
-  const c = clearButtonRect();
-  ctx.fillStyle = '#ffffff';
-  roundRect(ctx, c.x, c.y, c.w, c.h, 12);
-  ctx.fill();
-  ctx.lineWidth = 2;
-  ctx.strokeStyle = '#e53935';
-  roundRect(ctx, c.x, c.y, c.w, c.h, 12);
-  ctx.stroke();
-  ctx.fillStyle = '#e53935';
+
+  const left = PANEL_X + 18;
+  const right = PANEL_X + PANEL_W - 18;
+  let y = 88;
+
+  ctx.fillStyle = '#ef6c00';
   ctx.font = 'bold 16px Arial, sans-serif';
-  ctx.fillText('CLEAR', c.x + c.w / 2, c.y + 38);
+  ctx.textAlign = 'center';
+  ctx.fillText('✦ THE CHAIN TWIST ✦', PANEL_X + PANEL_W / 2, y);
   ctx.textAlign = 'left';
-  // Hint panel: the four hint lines used to sit bare on the sky/hills
-  // background and spill past the panel edge. They now live inside their
-  // own frosted rounded panel, same style as the tray, with the lines
-  // shortened so every line fits with margin. Panel: x 764..952, so the
-  // text never reaches the right canvas edge (960).
-  ctx.fillStyle = 'rgba(255,255,255,0.75)';
-  roundRect(ctx, 764, TRAY_Y - 10, 188, 88, 14);
-  ctx.fill();
-  ctx.lineWidth = 2;
-  ctx.strokeStyle = 'rgba(0,0,0,0.12)';
-  roundRect(ctx, 764, TRAY_Y - 10, 188, 88, 14);
-  ctx.stroke();
-  ctx.fillStyle = '#5d6d7e';
-  ctx.font = '12px Arial, sans-serif';
-  ctx.fillText('Enter submit · ⌫ undo', 774, TRAY_Y + 12);
-  ctx.fillText('Esc clears the tray', 774, TRAY_Y + 30);
-  ctx.fillText('Chain: next word starts', 774, TRAY_Y + 48);
-  ctx.fillText('with the last letter!', 774, TRAY_Y + 66);
-}
+  y += 22;
 
-function drawPanel(ctx, state) {
-  ctx.fillStyle = 'rgba(255,255,255,0.8)';
-  roundRect(ctx, PANEL_X, BOARD_Y - 26, PANEL_W, BOARD_H + 40, 16);
-  ctx.fill();
-  ctx.fillStyle = '#20303f';
-  ctx.font = 'bold 16px Arial, sans-serif';
-  ctx.fillText('✦ THE CHAIN TWIST ✦', PANEL_X + 18, BOARD_Y + 2);
-  ctx.font = '14px Arial, sans-serif';
   ctx.fillStyle = '#37474f';
-  const lines = [
-    'Start your next word with the',
-    'LAST letter of the last word',
-    'to build a CHAIN. Each link',
-    'raises the multiplier: x2, x3,',
-    'x4… Gold tiles double a word!',
-    '',
-    'Example chain:',
-    '  CAT → TIGER → RAIN → NEST',
-    '',
-    'Words must be 3+ letters and',
-    'in the dictionary. 3 wrong',
-    'words ends the round.',
+  ctx.font = '14px Arial, sans-serif';
+  const rules = [
+    'Start your next word with the last letter of the word before it to build a chain — the multiplier climbs x2, x3, x4…',
+    'Gold tiles double a word\'s points.',
+    'Example chain: CAT → TIGER → RAIN → NEST',
+    'Words need 3+ letters and must be real words. 3 wrong words end the round.',
   ];
-  lines.forEach((line, i) => {
-    ctx.fillText(line, PANEL_X + 18, BOARD_Y + 28 + i * 20);
-  });
-  const y0 = BOARD_Y + 28 + lines.length * 20 + 8;
-  ctx.fillStyle = '#20303f';
-  ctx.font = 'bold 16px Arial, sans-serif';
-  ctx.fillText('WORDS FOUND', PANEL_X + 18, y0);
+  for (const rule of rules) {
+    for (const line of wrapLines(ctx, rule, right - left)) {
+      ctx.fillText(line, left, y);
+      y += 18;
+    }
+    y += 4;
+  }
+  y += 6;
+
+  ctx.fillStyle = '#1f2d3d';
   ctx.font = 'bold 15px Arial, sans-serif';
+  ctx.fillText('WORDS FOUND', left, y);
+  y += 24;
+
   if (state.foundWords.length === 0) {
-    ctx.fillStyle = '#78909c';
-    ctx.font = '14px Arial, sans-serif';
-    ctx.fillText('No words yet — find your first!', PANEL_X + 18, y0 + 26);
+    ctx.fillStyle = '#90a4ae';
+    ctx.font = 'italic 14px Arial, sans-serif';
+    ctx.fillText('No words yet — find your first!', left, y);
   } else {
-    state.foundWords.forEach((entry, i) => {
-      ctx.fillStyle = entry.chained ? '#e65100' : '#20303f';
-      ctx.font = 'bold 15px Arial, sans-serif';
-      ctx.fillText(`${i + 1}. ${entry.word.toUpperCase()}`, PANEL_X + 18, y0 + 26 + i * 22);
+    ctx.font = '14px Arial, sans-serif';
+    state.foundWords.slice(0, 5).forEach((entry, i) => {
+      const label = `${i + 1}. ${entry.word.toUpperCase()}`;
+      ctx.fillStyle = entry.chained ? '#ef6c00' : '#37474f';
+      ctx.fillText(label, left, y);
+      ctx.fillStyle = entry.chained ? '#ef6c00' : '#2e7d32';
+      ctx.font = 'bold 14px Arial, sans-serif';
       ctx.textAlign = 'right';
-      ctx.fillText(`+${entry.points}`, PANEL_X + PANEL_W - 18, y0 + 26 + i * 22);
+      ctx.fillText(`+${entry.points}`, right, y);
       ctx.textAlign = 'left';
+      ctx.font = '14px Arial, sans-serif';
+      y += 22;
     });
   }
 }
 
-function drawBanner(ctx, state) {
-  if (!state.banner || state.now > state.banner.until) return;
-  const colors = { good: '#2e7d32', bad: '#c62828', chain: '#e65100' };
-  const text = state.banner.text;
-  // Keep the banner over the board only: centred on the whole canvas it
-  // used to hide the side panel's "CHAIN TWIST" heading in screenshots.
-  const cx = BOARD_X + BOARD_W / 2;
-  let fontPx = 24;
-  ctx.font = `bold ${fontPx}px Arial, sans-serif`;
-  let w = ctx.measureText(text).width + 44;
-  if (w > BOARD_W - 16) {
-    fontPx = 20;
-    ctx.font = `bold ${fontPx}px Arial, sans-serif`;
-    w = Math.min(ctx.measureText(text).width + 44, BOARD_W - 16);
-  }
-  const x = cx - w / 2;
-  const y = 76;
-  ctx.fillStyle = 'rgba(255,255,255,0.92)';
-  roundRect(ctx, x, y, w, 44, 22);
-  ctx.fill();
-  ctx.lineWidth = 3;
-  ctx.strokeStyle = colors[state.banner.kind] || '#2e7d32';
-  roundRect(ctx, x, y, w, 44, 22);
-  ctx.stroke();
-  ctx.fillStyle = colors[state.banner.kind] || '#2e7d32';
-  ctx.textAlign = 'center';
-  ctx.fillText(text, cx, y + 30);
-  ctx.textAlign = 'left';
-}
+// ------------------------------------------------------------------ tray + hint
 
-// ---- title screen ----
-function drawDemoBoard(ctx, state) {
-  // A pre-filled, gently bobbing board behind the title panel.
-  const letters = 'LETTERFALLCHAINWORDSGOLDPLAYFUNSKYRAINCATDOG';
-  let k = 0;
-  for (let c = 0; c < COLS; c++) {
-    const n = 2 + ((c * 3 + 1) % 4);
-    for (let i = 0; i < n; i++) {
-      const bob = Math.sin(state.demoTime * 1.4 + c * 0.9 + i) * 3;
-      const tile = {
-        letter: letters[k % letters.length],
-        gold: k % 11 === 5,
-        picked: false,
-        falling: false,
-        row: ROWS - 1 - i,
-      };
-      k++;
-      drawTile(ctx, tile, BOARD_X + c * (TILE + TILE_GAP), rowTopY(ROWS - 1 - i) + bob, false);
+function paintTray(state, ctx) {
+  roundedPath(ctx, 16, TRAY_Y, 452, TRAY_H, 14);
+  ctx.fillStyle = 'rgba(255,255,255,0.88)';
+  ctx.fill();
+
+  ctx.fillStyle = '#5a6b7a';
+  ctx.font = 'bold 12px Arial, sans-serif';
+  ctx.fillText('WORD TRAY — click tiles or type letters', 28, TRAY_Y + 18);
+
+  // Eight letter slots; filled ones glow yellow-orange.
+  const word = trayWord(state);
+  for (let i = 0; i < 8; i++) {
+    const sx = 28 + i * (44 + 8);
+    const sy = TRAY_Y + 24;
+    roundedPath(ctx, sx, sy, 44, 44, 8);
+    if (i < word.length) {
+      ctx.fillStyle = '#ffca28';
+      ctx.fill();
+      ctx.strokeStyle = '#ff8f00';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.fillStyle = '#1f2d3d';
+      ctx.font = 'bold 26px Arial, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(word[i], sx + 22, sy + 23);
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'alphabetic';
+    } else {
+      ctx.fillStyle = '#ffffff';
+      ctx.fill();
+      ctx.strokeStyle = '#cfd8dc';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
     }
   }
-}
 
-function drawTitle(ctx, state) {
-  drawSky(ctx, state);
-  drawDemoBoard(ctx, state);
-  // Frosted panel so the demo board peeks out around the edges.
-  ctx.fillStyle = 'rgba(255,255,255,0.88)';
-  roundRect(ctx, 150, 48, CANVAS_W - 300, 404, 22);
-  ctx.fill();
-  ctx.lineWidth = 4;
-  ctx.strokeStyle = '#ffb300';
-  roundRect(ctx, 150, 48, CANVAS_W - 300, 404, 22);
-  ctx.stroke();
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#e65100';
-  ctx.font = 'bold 64px Arial, sans-serif';
-  ctx.fillText('LETTERFALL', CANVAS_W / 2, 128);
-  ctx.fillStyle = '#20303f';
-  ctx.font = 'bold 20px Arial, sans-serif';
-  ctx.fillText('Catch falling letters. Build words. Chain them!', CANVAS_W / 2, 160);
-  ctx.textAlign = 'left';
-  ctx.fillStyle = '#37474f';
-  ctx.font = 'bold 17px Arial, sans-serif';
-  ctx.fillText('HOW TO PLAY', 190, 196);
-  ctx.font = '15px Arial, sans-serif';
-  const rules = [
-    '• Letters rain down and stack up in 7 columns. Don\'t let any column',
-    '   reach the red DANGER LINE.',
-    '• Click tiles (or type letters) to build a word in the tray, then',
-    '   SUBMIT. Words need 3+ letters and must be real words.',
-    '• CHAIN TWIST: start a word with the last letter of the previous',
-    '   word to raise your combo multiplier — x2, x3, x4…',
-    '• Gold ×2 tiles double a word\'s points. 3 wrong words ends the game.',
-    '• You have 2:30 on the clock. How many words can you chain?',
-  ];
-  rules.forEach((line, i) => ctx.fillText(line, 190, 220 + i * 22));
-  const b = startButtonRect();
-  ctx.fillStyle = '#43a047';
-  roundRect(ctx, b.x, b.y, b.w, b.h, 16);
+  // SUBMIT is green once a word of 3+ letters is ready, grey before that.
+  const ready = word.length >= 3;
+  const sub = submitButtonRect();
+  roundedPath(ctx, sub.x, sub.y, sub.w, sub.h, 12);
+  ctx.fillStyle = ready ? '#43a047' : '#b0bec5';
   ctx.fill();
   ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 28px Arial, sans-serif';
+  ctx.font = 'bold 17px Arial, sans-serif';
   ctx.textAlign = 'center';
-  ctx.fillText('▶  START', b.x + b.w / 2, b.y + 41);
-  ctx.font = '15px Arial, sans-serif';
-  ctx.fillStyle = '#5d6d7e';
-  ctx.fillText('or press Enter', b.x + b.w / 2, b.y + 84);
-  ctx.textAlign = 'left';
-  const m = muteButtonRect();
-  ctx.fillStyle = 'rgba(255,255,255,0.85)';
-  roundRect(ctx, m.x, m.y, m.w, m.h, 10);
+  ctx.textBaseline = 'middle';
+  ctx.fillText('SUBMIT ⏎', sub.x + sub.w / 2, sub.y + sub.h / 2 + 1);
+  ctx.textBaseline = 'alphabetic';
+
+  const clr = clearButtonRect();
+  roundedPath(ctx, clr.x, clr.y, clr.w, clr.h, 12);
+  ctx.fillStyle = '#ffffff';
   ctx.fill();
-  ctx.fillStyle = '#20303f';
+  ctx.strokeStyle = '#d32f2f';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  ctx.fillStyle = '#d32f2f';
   ctx.font = 'bold 15px Arial, sans-serif';
   ctx.textAlign = 'center';
-  ctx.fillText(state.muted ? '🔇 MUTED' : '🔊 SOUND', m.x + m.w / 2, m.y + 26);
+  ctx.textBaseline = 'middle';
+  ctx.fillText('CLEAR', clr.x + clr.w / 2, clr.y + clr.h / 2 + 1);
+  ctx.textBaseline = 'alphabetic';
+  ctx.textAlign = 'left';
+
+  // Hint card, bottom right: every line stays inside its own panel.
+  roundedPath(ctx, 764, 470, 188, 80, 12);
+  ctx.fillStyle = 'rgba(255,255,255,0.88)';
+  ctx.fill();
+  ctx.strokeStyle = '#cfd8dc';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.fillStyle = '#78909c';
+  ctx.font = '12px Arial, sans-serif';
+  const hints = [
+    'Enter submit · ⌫ undo',
+    'Esc clears the tray',
+    'Chain: next word starts',
+    'with the last letter!',
+  ];
+  hints.forEach((line, i) => {
+    ctx.fillText(line, 776, 470 + 20 + i * 15);
+  });
+}
+
+// ------------------------------------------------------------------ banner
+
+function paintBanner(state, ctx) {
+  const banner = state.banner;
+  if (!banner || state.now >= banner.until) return;
+  const colors = {
+    good: '#2e7d32',
+    bad: '#d32f2f',
+    chain: '#ef6c00',
+  };
+  const color = colors[banner.kind] || '#37474f';
+  ctx.font = 'bold 24px Arial, sans-serif';
+  let width = ctx.measureText(banner.text).width;
+  if (width > BOARD_W - 40) {
+    ctx.font = 'bold 20px Arial, sans-serif';
+    width = ctx.measureText(banner.text).width;
+  }
+  const pillW = Math.min(width + 36, BOARD_W - 8);
+  const pillX = 249 - pillW / 2;
+  roundedPath(ctx, pillX, 76, pillW, 44, 22);
+  ctx.fillStyle = 'rgba(255,255,255,0.95)';
+  ctx.fill();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.fillStyle = color;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(banner.text, 249, 99);
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+}
+
+// ------------------------------------------------------------------ title screen
+
+function paintTitle(state, ctx) {
+  paintSky(state, ctx);
+
+  // A lively demo board sways gently behind the panel.
+  roundedPath(ctx, 16, 58, 466, 392, 14);
+  ctx.fillStyle = 'rgba(255,255,255,0.55)';
+  ctx.fill();
+  const demo = ['CATDOG', 'SUNRAIN', 'GOLDFUN', 'PLAYNEST', 'WORDSTAR', 'CHAINUP', 'TIGEROW'];
+  for (let c = 0; c < COLS; c++) {
+    const sway = Math.sin(state.demoTime * 1.2 + c * 0.9) * 4;
+    const letters = demo[c] || 'LETTER';
+    for (let r = 0; r < 4; r++) {
+      const letter = letters[r % letters.length];
+      paintTile(ctx, { letter, gold: r === 1 && c % 3 === 0, picked: false }, columnX(c) + sway, rowTopY(ROWS - 1 - r));
+    }
+  }
+
+  // Frosted panel with an orange frame.
+  roundedPath(ctx, 150, 48, 660, 404, 18);
+  ctx.fillStyle = 'rgba(255,255,255,0.94)';
+  ctx.fill();
+  ctx.strokeStyle = '#ff8f00';
+  ctx.lineWidth = 3;
+  ctx.stroke();
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ef6c00';
+  ctx.font = 'bold 64px Arial, sans-serif';
+  ctx.fillText('LETTERFALL', 480, 128);
+  ctx.fillStyle = '#37474f';
+  ctx.font = 'bold 20px Arial, sans-serif';
+  ctx.fillText('Catch falling letters. Build words. Chain them!', 480, 162);
+
+  ctx.fillStyle = '#1f2d3d';
+  ctx.font = 'bold 17px Arial, sans-serif';
+  ctx.fillText('HOW TO PLAY', 480, 198);
+  ctx.fillStyle = '#455a64';
+  ctx.font = '15px Arial, sans-serif';
+  const rules = [
+    'Letters fall and stack in 7 columns — don\'t let a column reach the red danger line.',
+    'Click tiles or type letters to build a word in the tray, then SUBMIT. Words need 3+ letters and must be real.',
+    'Chain twist: start with the last letter of the previous word — the multiplier climbs x2, x3, x4…',
+    'Gold tiles ×2 double a word\'s points. 3 wrong words end the round.',
+    'You have 2:30 on the clock. Good luck!',
+  ];
+  rules.forEach((line, i) => {
+    ctx.fillText(line, 480, 224 + i * 22);
+  });
+
+  const start = startButtonRect();
+  roundedPath(ctx, start.x, start.y, start.w, start.h, 12);
+  ctx.fillStyle = '#43a047';
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 24px Arial, sans-serif';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('▶ START', start.x + start.w / 2, start.y + start.h / 2 + 1);
+  ctx.textBaseline = 'alphabetic';
+  ctx.fillStyle = '#78909c';
+  ctx.font = '13px Arial, sans-serif';
+  ctx.fillText('or press Enter', 480, start.y + start.h + 20);
+
+  // The sound toggle floats on the sky, top right.
+  const m = muteButtonRect();
+  roundedPath(ctx, m.x, m.y, m.w, m.h, 10);
+  ctx.fillStyle = '#ffffff';
+  ctx.fill();
+  ctx.strokeStyle = '#90a4ae';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  ctx.fillStyle = '#37474f';
+  ctx.font = 'bold 13px Arial, sans-serif';
+  ctx.fillText(state.muted ? '♪ MUTED' : '♪ SOUND', m.x + m.w / 2, m.y + 26);
   ctx.textAlign = 'left';
 }
 
-// ---- end screen ----
-function drawEnd(ctx, state) {
-  drawSky(ctx, state);
-  drawBoard(ctx, state);
-  ctx.fillStyle = 'rgba(32,48,63,0.45)';
+// ------------------------------------------------------------------ end screen
+
+function paintEnd(state, ctx) {
+  paintSky(state, ctx);
+  paintBoard(state, ctx);
+
+  // Dim everything, then lift the result panel out of the dark.
+  ctx.fillStyle = 'rgba(20,30,45,0.55)';
   ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
-  ctx.fillStyle = 'rgba(255,255,255,0.95)';
-  roundRect(ctx, 230, 70, CANVAS_W - 460, 400, 22);
+
+  roundedPath(ctx, 230, 70, 500, 400, 18);
+  ctx.fillStyle = '#ffffff';
   ctx.fill();
-  ctx.lineWidth = 4;
-  ctx.strokeStyle = '#ffb300';
-  roundRect(ctx, 230, 70, CANVAS_W - 460, 400, 22);
+  ctx.strokeStyle = '#ff8f00';
+  ctx.lineWidth = 3;
   ctx.stroke();
+
   ctx.textAlign = 'center';
-  ctx.fillStyle = '#e65100';
+  ctx.fillStyle = '#ef6c00';
   ctx.font = 'bold 44px Arial, sans-serif';
-  ctx.fillText('ROUND OVER!', CANVAS_W / 2, 134);
-  ctx.fillStyle = '#37474f';
+  ctx.fillText('ROUND OVER!', 480, 140);
+  ctx.fillStyle = '#455a64';
   ctx.font = '16px Arial, sans-serif';
-  ctx.fillText(state.gameOverReason, CANVAS_W / 2, 164);
-  ctx.fillStyle = '#20303f';
+  ctx.fillText(state.gameOverReason || 'The round has ended.', 480, 172);
+
+  ctx.fillStyle = '#5a6b7a';
   ctx.font = 'bold 15px Arial, sans-serif';
-  ctx.fillText('FINAL SCORE', CANVAS_W / 2, 206);
-  ctx.font = 'bold 58px Arial, sans-serif';
+  ctx.fillText('FINAL SCORE', 480, 212);
   ctx.fillStyle = '#2e7d32';
-  ctx.fillText(String(state.score), CANVAS_W / 2, 266);
+  ctx.font = 'bold 58px Arial, sans-serif';
+  ctx.fillText(String(state.score), 480, 272);
+
   ctx.fillStyle = '#37474f';
   ctx.font = '17px Arial, sans-serif';
   const stats = [
     `Words found: ${state.wordsFound}`,
-    `Best chain: ${state.bestChain > 0 ? `x${state.bestChain + 1}` : '—'}`,
+    `Best chain: x${state.bestChain + 1}`,
     `Longest word: ${state.longestWord ? state.longestWord.toUpperCase() : '—'}`,
-    `Strikes: ${state.strikes} / ${MAX_STRIKES}`,
+    `Strikes: ${state.strikes}/${MAX_STRIKES}`,
   ];
-  stats.forEach((line, i) => ctx.fillText(line, CANVAS_W / 2, 300 + i * 26));
-  const b = againButtonRect();
+  stats.forEach((line, i) => {
+    ctx.fillText(line, 480, 308 + i * 26);
+  });
+
+  const again = againButtonRect();
+  roundedPath(ctx, again.x, again.y, again.w, again.h, 12);
   ctx.fillStyle = '#43a047';
-  roundRect(ctx, b.x, b.y, b.w, b.h, 16);
   ctx.fill();
   ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 26px Arial, sans-serif';
-  ctx.fillText('↻  PLAY AGAIN', b.x + b.w / 2, b.y + 39);
-  ctx.font = '15px Arial, sans-serif';
-  ctx.fillStyle = '#5d6d7e';
-  ctx.fillText('or press Enter', b.x + b.w / 2, b.y + 82);
+  ctx.font = 'bold 22px Arial, sans-serif';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('↻ PLAY AGAIN', again.x + again.w / 2, again.y + again.h / 2 + 1);
+  ctx.textBaseline = 'alphabetic';
+  // White text here: the hint sits on the dimmed backdrop, not the panel.
+  ctx.fillStyle = '#ffffff';
+  ctx.font = '13px Arial, sans-serif';
+  ctx.fillText('or press Enter', 480, again.y + again.h + 20);
   ctx.textAlign = 'left';
 }
 
-// ---- main entry point ----
+// ------------------------------------------------------------------ entry point
+
 export function draw(state, ctx) {
   ctx.clearRect(0, 0, CANVAS_W, CANVAS_H);
   if (state.screen === 'title') {
-    drawTitle(ctx, state);
+    paintTitle(state, ctx);
     return;
   }
   if (state.screen === 'end') {
-    drawEnd(ctx, state);
+    paintEnd(state, ctx);
     return;
   }
-  drawSky(ctx, state);
-  drawHud(ctx, state);
-  drawBoard(ctx, state);
-  drawPanel(ctx, state);
-  drawTray(ctx, state);
-  drawBanner(ctx, state);
+  paintSky(state, ctx);
+  paintHud(state, ctx);
+  paintBoard(state, ctx);
+  paintSidePanel(state, ctx);
+  paintTray(state, ctx);
+  paintBanner(state, ctx);
 }
 
-export { ROUND_SECONDS };
+// Which tile, if any, sits under a canvas point (board tiles only).
+export function tileAtPoint(state, x, y) {
+  for (let c = 0; c < COLS; c++) {
+    const col = state.columns[c];
+    for (let i = col.length - 1; i >= 0; i--) {
+      const tile = col[i];
+      const tx = columnX(c);
+      const ty = rowTopY(tile.row) - (tile.picked ? 7 : 0);
+      if (x >= tx && x < tx + TILE && y >= ty && y < ty + TILE) {
+        return tile;
+      }
+    }
+  }
+  return null;
+}
+
+// Keep the linter honest: settledCount is part of this module's contract
+// with the board (falling tiles are skipped by callers that need it).
+export function settledTilesIn(state, c) {
+  return settledCount(state.columns[c]);
+}

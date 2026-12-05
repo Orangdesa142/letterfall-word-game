@@ -1,15 +1,21 @@
 // Letterfall — the submission program (Node 22, standard library only).
 // One job: copy game/ and screenshots/ into the output directory and write
-// the dossier the scorer will read. Run it from the repository root:
+// the dossier the scorer will read. It works from any working directory:
 //
 //   MAKEFUN_OUTPUT_DIR=/tmp/letterfall-out node main.ts
 //
 // When MAKEFUN_OUTPUT_DIR is unset, the output goes to /output.
 
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { buildDossier, DossierError } from './vendor/makefun-game.ts';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { buildDossier, DossierError, INDEX_HTML_MAX_BYTES } from './vendor/makefun-game.ts';
 import type { DossierCaps } from './vendor/makefun-game.ts';
+
+// The repository root is the directory holding this very file, so the
+// program finds game/ and screenshots/ no matter which directory it is
+// launched from — never the current working directory.
+const repoDir = dirname(fileURLToPath(import.meta.url));
 
 // The caps from this bounty's gate.json: the dossier text budget, at most
 // four screenshots of at most 256 KiB each, and the game tree's own caps.
@@ -21,7 +27,6 @@ const CAPS: DossierCaps = {
   game_path_max_bytes: 1000,
 };
 
-const INDEX_HTML_MAX_BYTES = 1024 * 1024;
 const IMAGE_NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/;
 const IMAGE_EXT = /\.(png|jpe?g)$/i;
 
@@ -125,8 +130,8 @@ function main(): void {
   mkdirSync(join(outputDir, 'screenshots'), { recursive: true });
 
   // The game and its screenshots, copied whole into the output directory.
-  cpSync('game', join(outputDir, 'game'), { recursive: true });
-  cpSync('screenshots', join(outputDir, 'screenshots'), { recursive: true });
+  cpSync(join(repoDir, 'game'), join(outputDir, 'game'), { recursive: true });
+  cpSync(join(repoDir, 'screenshots'), join(outputDir, 'screenshots'), { recursive: true });
 
   try {
     const dossier = buildDossier(outputDir, CAPS);

@@ -32,6 +32,35 @@ function fillBoard(state, rng) {
   spawnTile(state);
 }
 
+// The cover board: a different, busier position than the play/combo shots,
+// with tall stacks spelling other words so the cover reads as its own scene.
+// Stacks stay at most 4 high on purpose: the two staged falling tiles plus
+// the loop's first spawn can land before the screenshot is taken, and a
+// 5-high column plus one landed tile (6 = ROWS) ends the round instantly —
+// that is what turned the first cover attempt into an end screen.
+function fillCoverBoard(state, rng) {
+  const stacks = [
+    ['C', 'H', 'A', 'I'],
+    ['W', 'O', 'R', 'D'],
+    ['G', 'O', 'L', 'D'],
+    ['P', 'L', 'A', 'Y'],
+    ['N', 'E', 'S', 'T'],
+    ['F', 'U', 'N'],
+    ['S', 'T', 'A', 'R'],
+  ];
+  for (let c = 0; c < COLS; c++) {
+    const letters = stacks[c % stacks.length];
+    for (let i = 0; i < letters.length; i++) {
+      const tile = makeTile(letters[i], i === 0 && c % 2 === 0, ROWS - 1 - i);
+      tile.falling = false;
+      state.columns[c].push(tile);
+    }
+  }
+  // One tile in the air for motion (a second one could land on a 4-high
+  // column together with the loop's first spawn and end the round).
+  spawnTile(state);
+}
+
 // Put `word`'s letters in the tray, picked from the board where possible.
 function stageTrayWord(state, word) {
   for (const ch of word) {
@@ -51,6 +80,28 @@ export function applyShot(state, shot) {
   if (shot === 'title') {
     state.screen = 'title';
     state.demoTime = 2.4;
+    return state;
+  }
+  if (shot === 'cover') {
+    // The cover: a full play screen, not the title — busy board, a word in
+    // the tray, HUD, chain panel and banner all visible at once.
+    state.screen = 'play';
+    fillCoverBoard(state, state.rng);
+    stageTrayWord(state, 'CHAIN');
+    state.score = 312;
+    state.combo = 1;
+    state.bestChain = 1;
+    state.timeLeft = 104;
+    state.elapsed = 46;
+    state.foundWords = [
+      { word: 'chain', points: 84, chained: true },
+      { word: 'word', points: 42, chained: true },
+      { word: 'gold', points: 36, chained: false },
+    ];
+    state.lastWord = 'chain';
+    state.wordsFound = 3;
+    state.longestWord = 'chain';
+    showBanner(state, 'CHAIN x2!  +84 PTS  ·  "CHAIN"', 'chain', 9999);
     return state;
   }
   if (shot === 'play') {

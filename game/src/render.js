@@ -282,12 +282,24 @@ function drawTray(ctx, state) {
   ctx.font = 'bold 16px Arial, sans-serif';
   ctx.fillText('CLEAR', c.x + c.w / 2, c.y + 38);
   ctx.textAlign = 'left';
+  // Hint panel: the four hint lines used to sit bare on the sky/hills
+  // background and spill past the panel edge. They now live inside their
+  // own frosted rounded panel, same style as the tray, with the lines
+  // shortened so every line fits with margin. Panel: x 764..952, so the
+  // text never reaches the right canvas edge (960).
+  ctx.fillStyle = 'rgba(255,255,255,0.75)';
+  roundRect(ctx, 764, TRAY_Y - 10, 188, 88, 14);
+  ctx.fill();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = 'rgba(0,0,0,0.12)';
+  roundRect(ctx, 764, TRAY_Y - 10, 188, 88, 14);
+  ctx.stroke();
   ctx.fillStyle = '#5d6d7e';
-  ctx.font = '13px Arial, sans-serif';
-  ctx.fillText('Enter submit · ⌫ undo', 770, TRAY_Y + 18);
-  ctx.fillText('Esc clears the tray', 770, TRAY_Y + 36);
-  ctx.fillText('Chain: next word starts', 770, TRAY_Y + 54);
-  ctx.fillText('with the last letter!', 770, TRAY_Y + 72);
+  ctx.font = '12px Arial, sans-serif';
+  ctx.fillText('Enter submit · ⌫ undo', 774, TRAY_Y + 12);
+  ctx.fillText('Esc clears the tray', 774, TRAY_Y + 30);
+  ctx.fillText('Chain: next word starts', 774, TRAY_Y + 48);
+  ctx.fillText('with the last letter!', 774, TRAY_Y + 66);
 }
 
 function drawPanel(ctx, state) {
@@ -514,4 +526,3 @@ export function draw(state, ctx) {
 }
 
 export { ROUND_SECONDS };
-
